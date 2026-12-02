@@ -26,7 +26,7 @@ def run():
   all = hapimeta.all(log)
 
   schema = _read_schema()
-  for server_id in all.keys():
+  for server_id in all:
     log.info(f'{server_id}')
     spase(
       server_id,
@@ -62,10 +62,11 @@ def spase(server_id, server_meta, schema, max_datasets=None, exit_on_exception=F
 
   out_path = os.path.join(hapimeta.DATA_DIR, 'spase')
 
-  Spase = _spase_stub()
 
   log.info('  Processing datasets.')
   for idx, dataset in enumerate(catalog):
+    Spase = _spase_stub()
+
     dataset['server'] = server_id
     dataset['server_url'] = about['x_url']
     dataset['dataset'] = dataset['id']
@@ -128,7 +129,28 @@ def _xml_content(Spase):
   return xmltodict.unparse({'Spase': xml_root}, pretty=True, indent='  ')
 
 
+def _read(outfile):
+  import xmltodict
+  with open(outfile, 'r', encoding='utf-8') as f:
+    content = f.read()
+  return xmltodict.parse(content)
+
 def _write(Spase, out_file):
+
+  # If out_file exists, read it and find ReleaseDate. Modify ReleaseDate in Spase
+  if os.path.exists(out_file):
+    try:
+      log.info(f"       Reading previous SPASE file {out_file}")
+      Spase_previous = _read(out_file)['Spase']
+    except Exception as e:
+      log.error(f"       Error reading previous SPASE file {out_file}: {e}")
+      return
+
+    p = 'NumericalData.ResourceHeader.RevisionHistory.RevisionEvent.ReleaseDate'
+    release_date_previous = utilrsw.get_path(Spase_previous, p)
+    if release_date_previous:
+      log.info(f"       Using previous RevisionEvent.ReleaseDate of {release_date_previous}.")
+      Spase = utilrsw.set_path(Spase, release_date_previous, p)
 
   xml_content = _xml_content(Spase)
   log.info(f'       Writing {out_file}')
@@ -593,10 +615,9 @@ def _add_ResourceHeader(Spase, dataset, about):
 
   Spase['NumericalData']['ResourceHeader']['Description'] = desc
 
-  Note = ("This release date is the date the initial SPASE record is created "
-          "by an automated process that does not currently track changes. "
-          "The automation process updates the metadata without updating this date. "
-          "This is not a revision event, it is an initial creation event.")
+  Note = ("This release date is the date the initial SPASE record was created "
+          "by an automated process that does not track changes or update the "
+          "revision history if changes occur.")
 
   Spase['NumericalData']['ResourceHeader']['RevisionHistory'] = {
     'RevisionEvent': {
