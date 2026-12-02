@@ -308,17 +308,16 @@ def _add_AccessInformation(Spase, dataset, about, capabilities, formatMap, templ
 
     def extra(type):
       desc = ''
-      type_capitalized = type.capitalize()
       note = utilrsw.get_path(about, type)
       if note is not None:
         if isinstance(note, str):
-          desc = f'{type_capitalized}: {note}'
+          desc = f'{type}: {note}'
         if isinstance(note, list):
           notes = ''
           for i, n in enumerate(note):
             notes += f'{i+1}. {n}; '
           notes = notes.rstrip('; ')
-          desc = f'{type_capitalized}s: {notes}'
+          desc = f'HAPI /about {type}s: {notes}'
       return desc
 
 
@@ -333,24 +332,19 @@ def _add_AccessInformation(Spase, dataset, about, capabilities, formatMap, templ
     desc = default_desc
     about_title = get_and_strip('title')
     if about_title is not None:
-      desc = about_title
+      desc = f'HAPI /about title: "{about_title}"'
 
     about_description = get_and_strip('description')
     if about_description is not None:
-      desc = f'{desc}. {about_description}'
-
-    if False:
-      server_citation = get_and_strip('serverCitation')
-      if server_citation is not None:
-        desc = f'{desc}. Server Citation: {server_citation}'
+      desc = f'{desc}. HAPI /about description: "{about_description}"'
 
     contact = get_and_strip('contact')
     if contact is not None:
-      desc = f'{desc}. Contact: {contact}'
+      desc = f'{desc}. HAPI server contact: {contact}'
 
     contactID = get_and_strip('contactID')
-    if contactID is not None:
-      desc = f'{desc}. ContactID: {contactID}'
+    if contactID is not None and contactID != '' and contact.strip() != contactID.strip():
+      desc = f'{desc}. HAPI server contactID: {contactID}'
 
     note = extra('note')
     if note:
@@ -374,7 +368,7 @@ def _add_AccessInformation(Spase, dataset, about, capabilities, formatMap, templ
     see = f'. (See ResourceHeader/DOI: {DOI} for information on citing the dataset).'
 
   serverCitation = utilrsw.get_path(about, 'serverCitation')
-  if serverCitation is not None:
+  if serverCitation is not None and serverCitation.strip() != '':
     serverCitation = f'Repository (data provider) Citation: {serverCitation}{see}'
   else:
     serverCitation = f'No serverCitation provided in HAPI /about response for this server{see}'
@@ -574,12 +568,14 @@ def _add_ResourceHeader(Spase, dataset, about):
 
   extra = ""
   title = utilrsw.get_path(dataset, 'title')
+  if title is not None:
+    title = title.rstrip().rstrip('.')
   if title is None:
     dataset_id = utilrsw.get_path(dataset, 'id')
     if dataset_id is not None:
-      extra += f"HAPI dataset id: {dataset_id}. "
+      extra += f'HAPI dataset id: "{dataset_id}". '
   else:
-    extra += f'HAPI title: {title}. '
+    extra += f'HAPI dataset title: "{title}". '
 
   for field in ['datasetCitation', 'resourceID', 'citation']:
     value = utilrsw.get_path(dataset, f'info.{field}')
@@ -589,7 +585,7 @@ def _add_ResourceHeader(Spase, dataset, about):
         Spase['NumericalData']['ResourceHeader']['DOI'] = DOI
 
       # This is not in mapping spreadsheet.
-      extra += f'HAPI {field}: {value}. '
+      extra += f'HAPI dataset {field}: "{value}". '
 
   extra = extra.strip()
 
