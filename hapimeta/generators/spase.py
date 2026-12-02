@@ -265,7 +265,7 @@ def _add_Parameter(Spase, dataset, map):
       if isinstance(units, str) and parameter['units'].lower() == 'UTC':
         Parameter['Support'] = {'SupportQuantity': 'Temporal'}
       else:
-        Parameter['Mixed'] = {'MixedQuantity': 'Other'}
+        Parameter['Undefined'] = {'UndefinedQuantity': 'NotProvided'}
 
     Spase['NumericalData']['Parameter'] = Parameters
 
