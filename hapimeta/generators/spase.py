@@ -519,7 +519,7 @@ def _add_ResourceHeader(Spase, dataset, about):
 
         if 'content' in additional:
           url = f"{dataset['server_url']}/info?dataset={dataset['id']}"
-          desc.append('Additional metadata content is available in the additionalMetadata node in the given URL.')
+          desc.append('Additional metadata content is available in the additionalMetadata/content node in the given URL')
           InformationURL['URL'] = url
 
         if 'name' in additional:
@@ -613,7 +613,7 @@ def _add_ResourceHeader(Spase, dataset, about):
 
   Note = ("This release date is the date the initial SPASE record was created "
           "by an automated process that does not track changes or update the "
-          "revision history if changes occur.")
+          "revision history if changes occur. See ResourceHeader/Description for additional information.")
 
   Spase['NumericalData']['ResourceHeader']['RevisionHistory'] = {
     'RevisionEvent': {
