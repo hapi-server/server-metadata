@@ -583,6 +583,7 @@ def _add_ResourceHeader(Spase, dataset, about):
       DOI = extract_doi(value)
       if DOI is not None:
         Spase['NumericalData']['ResourceHeader']['DOI'] = DOI
+        break
 
       # This is not in mapping spreadsheet.
       extra += f'HAPI dataset {field}: "{value}". '
