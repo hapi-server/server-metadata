@@ -20,6 +20,13 @@ dataset `/info` responses. Regenerate older catalog-only files with
 combined catalog is used; `--use-remote-catalog` downloads `common.ALL_FILE`
 from `common.DATA_DIR_REMOTE` and caches it under `data/tmp/`.
 
+SPASE uses dataset info from the catalog by default. To test conversion of
+edited local info files without rebuilding the catalog, run:
+
+```bash
+python run.py spase --servers TestData2.0 --use-info-files
+```
+
 # Development
 
 See `etc/crontab.py` for commands that are executed nightly.

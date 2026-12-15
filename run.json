@@ -103,8 +103,6 @@
   },
   "spase": {
     "info_path": "infos",
-    "reread_info_comment": "Set to true to read info from data/info directory instead of from the catalog. Use this for testing to avoid having to re-run the catalog step after making changes to the info files.",
-    "reread_info": false,
     "config": {
       "Spase": {
         "SchemaURL": "http://www.spase-group.org/data/schema",

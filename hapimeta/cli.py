@@ -106,6 +106,12 @@ def cli():
     ),
   )
   parser.add_argument(
+    '--use-info-files',
+    action='store_true',
+    help=('Read info from local info files instead of *-all.pkl. '
+          'Use this for testing conversion of individual files. Only valid for spase conversion.'),
+  )
+  parser.add_argument(
     '--email-on-exception',
     dest='email_on_exception',
     action='store_true',
@@ -131,6 +137,8 @@ def cli():
       f"--use-remote-catalog is not used by '{args.command}'. "
       f"Supported commands: {', '.join(sorted(remote_catalog_commands))}"
     )
+  if args.use_info_files and args.command != 'spase':
+    parser.error('--use-info-files can only be used with the spase command')
 
   if args.servers is None:
     args.servers = None

@@ -34,6 +34,8 @@ def main():
       sys.argv.extend(['--n-datasets', str(args.n_datasets)])
     if args.use_remote_catalog:
       sys.argv.append('--use-remote-catalog')
+    if command_name == 'spase' and args.use_info_files:
+      sys.argv.extend(['spase', '--use-info-files'])
     if args.exit_on_exception:
       sys.argv.append('--exit-on-exception')
     try:
