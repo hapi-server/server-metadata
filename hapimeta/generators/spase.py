@@ -1,10 +1,11 @@
 import os
 import re
+from functools import lru_cache
 from urllib.parse import unquote, urlparse
 
 import utilrsw
-
 import hapimeta
+
 
 cfg = hapimeta.config('spase')
 log = hapimeta.logger('spase')
@@ -34,10 +35,12 @@ def run():
       schema,
       max_datasets=args.n_datasets,
       exit_on_exception=args.exit_on_exception,
+      use_info_files=args.use_info_files,
     )
 
 
-def spase(server_id, server_meta, schema, max_datasets=None, exit_on_exception=False):
+def spase(server_id, server_meta, schema, max_datasets=None, exit_on_exception=False, *,
+          use_info_files=False):
 
   Spase = _spase_stub()
 
@@ -73,25 +76,27 @@ def spase(server_id, server_meta, schema, max_datasets=None, exit_on_exception=F
 
     log.info(f"    {idx+1}. {dataset['id']}")
 
-    if cfg['reread_info']:
+    if use_info_files:
       info_dir = os.path.join(hapimeta.DATA_DIR, cfg['info_path'], server_id)
       info_file = os.path.join(info_dir, f"{dataset['id']}.json")
 
       try:
         info_dict = utilrsw.read(info_file)
       except Exception:
-        msg = f"  reread_info = True but unable to read info file {info_file} "
-        msg += f"for server {server_id}, dataset {dataset['id']}. Using info from catalog."
+        msg = f"       --use-info-files: unable to read {info_file} "
+        msg += f"for server {server_id}, dataset {dataset['id']}. Skipping dataset."
         log.error(msg)
         continue
       dataset['info'] = info_dict
-      log.info(f"  reread_info = True => overriding info from catalogs-all.pkl with that in {info_file}.")
+      log.info(f"       --use-info-files: using info from {info_file}.")
 
     try:
       _add_NumericalData(Spase, dataset, cfg['config']['hapi2spase']['dataset'])
       _add_ResourceHeader(Spase, dataset, about)
       _add_SpatialCoverage(Spase, dataset)
-      _add_AccessInformation(Spase, dataset, about, capabilities, cfg['config']['formatMap'], cfg['config']['AccessInformation'])
+      _add_AccessInformation(Spase, dataset, about, capabilities,
+                             cfg['config']['formatMap'],
+                             cfg['config']['AccessInformation'])
       _add_Parameter(Spase, dataset, cfg['config']['hapi2spase']['parameter'])
 
       # This should be obtained from the SPASE/NumericalData schema
@@ -114,7 +119,9 @@ def spase(server_id, server_meta, schema, max_datasets=None, exit_on_exception=F
     except Exception as e:
       log.error(f"Error processing dataset {dataset['id']} from server {server_id}: {e}")
       if exit_on_exception:
-        log.error(f"        Exiting due to error processing dataset {dataset['id']} from server {server_id} and --exit-on-exception command line argument.")
+        msg = (f"        Exiting due to error processing dataset {dataset['id']} "
+               f"from server {server_id} and --exit-on-exception command line argument.")
+        log.error(msg)
         os._exit(1)
       continue
 
@@ -135,6 +142,7 @@ def _read(outfile):
     content = f.read()
   return xmltodict.parse(content)
 
+
 def _write(Spase, out_file):
 
   # If out_file exists, read it and find ReleaseDate. Modify ReleaseDate in Spase
@@ -149,7 +157,8 @@ def _write(Spase, out_file):
     p = 'NumericalData.ResourceHeader.RevisionHistory.RevisionEvent.ReleaseDate'
     release_date_previous = utilrsw.get_path(Spase_previous, p)
     if release_date_previous:
-      log.info(f"       Using previous RevisionEvent.ReleaseDate of {release_date_previous}.")
+      msg = f"       Using previous RevisionEvent.ReleaseDate of {release_date_previous}."
+      log.info(msg)
       Spase = utilrsw.set_path(Spase, release_date_previous, p)
 
   xml_content = _xml_content(Spase)
@@ -162,6 +171,7 @@ def _write(Spase, out_file):
     utilrsw.write(json_file, Spase)
 
 
+@lru_cache(maxsize=1)
 def _read_schema():
   config = cfg['config']['Spase']
   schema_url = _schema_xsd_url(config['SchemaURL'], config['Version'])
@@ -231,6 +241,19 @@ def _normalize_datetime(value):
   from hapiclient import hapitime2datetime
   value_dt = hapitime2datetime(value, allow_missing_Z=True)[0]
   return value_dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _spase_coordinate_systems():
+  """Return the CoordinateSystemName values in the configured SPASE XSD."""
+  from lxml import etree
+
+  schema = etree.fromstring(_read_schema())
+  namespaces = {'xs': 'http://www.w3.org/2001/XMLSchema'}
+  path = "./xs:simpleType[@name='CoordinateSystemName']/xs:restriction/xs:enumeration"
+  values = schema.findall(path, namespaces=namespaces)
+  if not values:
+    raise ValueError('No CoordinateSystemName values found in the SPASE XSD.')
+  return [value.attrib['value'] for value in values]
 
 
 def _add_NumericalData(Spase, dataset, map):
@@ -394,7 +417,8 @@ def _add_AccessInformation(Spase, dataset, about, capabilities, formatMap, templ
   AccessInformation[0]['AccessURL']['URL'] = url
   AccessInformation[0]['Format'] = data_formats
 
-  url = AccessInformation[1]['AccessURL']['URL'].format(server=dataset['server'], dataset=dataset['id'])
+  url = AccessInformation[1]['AccessURL']['URL']
+  url = url.format(server=dataset['server'], dataset=dataset['id'])
   AccessInformation[1]['AccessURL']['URL'] = url
   AccessInformation[1]['Format'] = data_formats + AccessInformation[1]['Format']
 
@@ -451,6 +475,24 @@ def _add_AccessInformation(Spase, dataset, about, capabilities, formatMap, templ
 
 
 def _add_SpatialCoverage(Spase, dataset):
+  """Populate SPASE SpatialCoverage in place from HAPI dataset info.
+
+  Map ``geoLocation`` to CoordinateSystemName ``WGS84`` and
+  ``CoordinateRepresentation`` ``Spherical`` coverage. Description notes
+  that longitude and latitude are given in degrees, with optional elevation
+  in meters. Note that SPASE does not have a way of specifying units for
+  ``CenterLatitude``, ``CenterLongitude``, or ``CenterElevation``, so the units
+  are conveyed only in the description.
+
+  If ``location`` is present, verify that ``coordinateSystemName`` is in the
+  SPASE XSD. Infer CoordinateRepresentation from ``vectorComponents``. A
+  SpatialCoverage node is only created when one of the ``vectorComponents``
+  is ``latitude``, ``longitude``, or ``altitude``.
+
+  If three units are supplied, the description uses the units
+  indexed by those three component names.
+  """
+
   geoLocation = utilrsw.get_path(dataset, 'info.geoLocation')
 
   if geoLocation is not None:
@@ -464,13 +506,313 @@ def _add_SpatialCoverage(Spase, dataset):
     }
     if len(geoLocation) > 2:
       Spase['NumericalData']['SpatialCoverage']['CenterElevation'] = geoLocation[2]
-    Spase['NumericalData']['SpatialCoverage']['Description'] = "Longitude and Latitude are given in degrees. Elevation is given in meters."
 
-  #point = utilrsw.get_path(dataset, 'info.location.point')
-  # TODO: Can do mapping of vectorComponents of latitude, longitude, and altitude.
-  #       If anything else, can't map.
-  #       Can map coordinate system if coordinateSystemSchema is SPASE in HAPI metadata.
-  #       Otherwise, would need to develop custom mapping for other coordinateSystemSchemas.
+    desc = "Longitude and Latitude are given in degrees. Elevation is given in meters."
+    Spase['NumericalData']['SpatialCoverage']['Description'] = desc
+
+  # location given; no geoLocation.
+  location = utilrsw.get_path(dataset, 'info.location')
+  if location is None:
+    return
+
+  CoordinateSystemName = utilrsw.get_path(location, 'coordinateSystemName')
+  CoordinateSystemNames = _spase_coordinate_systems()
+  if CoordinateSystemName not in CoordinateSystemNames:
+    log.warning(f"       CoordinateSystemName '{CoordinateSystemName}' not in "
+                "SPASE XSD. Not adding SpatialCoverage/CoordinateSystem.")
+    return
+
+  if CoordinateSystemName is None:
+    # SPASE requires both CoordinateSystemName and CoordinateRepresentation
+    return
+
+  vectorComponents = utilrsw.get_path(location, 'vectorComponents')
+
+  # If one of latitude, longitude, or altitude is present, CoordinateRepresentation
+  # is Spherical. If not, don't create SpatialCoverage because SPASE only supports
+  # spherical positional information.
+  if not set(vectorComponents) & {'latitude', 'longitude', 'altitude'}:
+    return
+
+  CoordinateRepresentation = 'Spherical'
+
+  Spase['NumericalData']['SpatialCoverage'] = {
+    'CoordinateSystem': {
+      'CoordinateRepresentation': CoordinateRepresentation,
+      'CoordinateSystemName': CoordinateSystemName
+    }
+  }
+
+  coverage = Spase['NumericalData']['SpatialCoverage']
+  center_fields = {
+    'latitude': 'CenterLatitude',
+    'longitude': 'CenterLongitude',
+    'altitude': 'CenterElevation'
+  }
+  point = utilrsw.get_path(location, 'point')
+  for component, field in center_fields.items():
+    if component in vectorComponents:
+      coverage[field] = point[vectorComponents.index(component)]
+
+  units = utilrsw.get_path(location, 'units')
+  if units is not None:
+    if isinstance(units, str):
+      units = [units]
+    if len(units) == 1:
+      units = units * len(vectorComponents)
+    desc = ', '.join(f"{center_fields[component]} units: {units[idx]}"
+                      for idx, component in enumerate(vectorComponents)
+                      if component in center_fields and idx < len(units))
+    if desc:
+      coverage['Description'] = desc
+
+
+def _add_SpatialCoverage_test():
+  Spase = {'NumericalData': {}}
+
+  CoordinateSystem = {
+    'CoordinateRepresentation': 'Spherical',
+    'CoordinateSystemName': 'GSE'
+  }
+
+  # No spherical components: don't add SpatialCoverage.
+  test = {
+    'location': {
+      'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
+      'vectorComponents': ['x', 'y', 'z'],
+      'point': [1, 2, 3],
+      'units': ['deg', 'deg', 'km']
+    },
+    'SpatialCoverage': None
+  }
+
+  _add_SpatialCoverage(Spase, {'info': {'location': test['location']}})
+  assert 'SpatialCoverage' not in Spase['NumericalData']
+
+
+  # One component maps to CenterElevation.
+  test = {
+    'location': {
+      'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
+      'vectorComponents': ['x', 'y', 'altitude'],
+      'point': [1, 2, 3],
+      'units': ['deg', 'deg', 'km']
+    },
+    'SpatialCoverage': {
+      'CoordinateSystem': CoordinateSystem,
+      'CenterElevation': 3,
+      'Description': 'CenterElevation units: km'
+    }
+  }
+
+  _add_SpatialCoverage(Spase, {'info': {'location': test['location']}})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
+
+
+  # Same as above, but string units.
+  test = {
+    'location': {
+      'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
+      'vectorComponents': ['x', 'y', 'altitude'],
+      'point': [1, 2, 3],
+      'units': 'km'
+    },
+    'SpatialCoverage': {
+      'CoordinateSystem': CoordinateSystem,
+      'CenterElevation': 3,
+      'Description': 'CenterElevation units: km'
+    }
+  }
+
+  _add_SpatialCoverage(Spase, {'info': {'location': test['location']}})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
+
+
+  # Map all three spherical components and report their individual units.
+  test = {
+    'location': {
+      'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
+      'vectorComponents': ['latitude', 'longitude', 'altitude'],
+      'point': [1, 2, 3],
+      'units': ['deg', 'deg', 'km']
+    },
+    'SpatialCoverage': {
+      'CoordinateSystem': CoordinateSystem,
+      'CenterLatitude': 1,
+      'CenterLongitude': 2,
+      'CenterElevation': 3,
+      'Description': ('CenterLatitude units: deg, '
+                      'CenterLongitude units: deg, '
+                      'CenterElevation units: km')
+    }
+  }
+
+  _add_SpatialCoverage(Spase, {'info': {'location': test['location']}})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
+
+
+  # A latitude/longitude pair omits CenterElevation.
+  test = {
+    'location': {
+      'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
+      'vectorComponents': ['latitude', 'longitude'],
+      'point': [1, 2],
+      'units': ['deg', 'deg']
+    },
+    'SpatialCoverage': {
+      'CoordinateSystem': CoordinateSystem,
+      'CenterLatitude': 1,
+      'CenterLongitude': 2,
+      'Description': ('CenterLatitude units: deg, '
+                      'CenterLongitude units: deg')
+    }
+  }
+
+  _add_SpatialCoverage(Spase, {'info': {'location': test['location']}})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
+
+
+  # A single unit string applies to both latitude and longitude.
+  test = {
+    'location': {
+      'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
+      'vectorComponents': ['latitude', 'longitude'],
+      'point': [1, 2],
+      'units': 'deg'
+    },
+    'SpatialCoverage': {
+      'CoordinateSystem': CoordinateSystem,
+      'CenterLatitude': 1,
+      'CenterLongitude': 2,
+      'Description': ('CenterLatitude units: deg, '
+                      'CenterLongitude units: deg')
+    }
+  }
+  _add_SpatialCoverage(Spase, {'info': {'location': test['location']}})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
+
+
+  # A latitude-only location produces just CenterLatitude and its unit.
+  test = {
+    'location': {
+      'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
+      'vectorComponents': ['latitude'],
+      'point': [1],
+      'units': 'deg'
+    },
+    'SpatialCoverage': {
+      'CoordinateSystem': CoordinateSystem,
+      'CenterLatitude': 1,
+      'Description': 'CenterLatitude units: deg'
+    }
+  }
+  _add_SpatialCoverage(Spase, {'info': {'location': test['location']}})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
+
+
+  # An altitude-only location produces just CenterElevation and its unit.
+  test = {
+    'location': {
+      'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
+      'vectorComponents': ['altitude'],
+      'point': [1],
+      'units': 'km'
+    },
+    'SpatialCoverage': {
+      'CoordinateSystem': CoordinateSystem,
+      'CenterElevation': 1,
+      'Description': 'CenterElevation units: km'
+    }
+  }
+  _add_SpatialCoverage(Spase, {'info': {'location': test['location']}})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
+
+
+  # Coordinate values and units follow vectorComponents, not SPASE field order.
+  Spase = {'NumericalData': {}}
+  test = {
+    'location': {
+      'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
+      'vectorComponents': ['altitude', 'latitude', 'longitude'],
+      'point': [3, 1, 2],
+      'units': ['km', 'deg', 'deg']
+    },
+    'SpatialCoverage': {
+      'CoordinateSystem': CoordinateSystem,
+      'CenterLatitude': 1,
+      'CenterLongitude': 2,
+      'CenterElevation': 3,
+      'Description': ('CenterElevation units: km, '
+                      'CenterLatitude units: deg, '
+                      'CenterLongitude units: deg')
+    }
+  }
+  _add_SpatialCoverage(Spase, {'info': {'location': test['location']}})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
+
+
+  # A longitude-only location without units omits the description.
+  Spase = {'NumericalData': {}}
+  test = {
+    'location': {
+      'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
+      'vectorComponents': ['longitude'],
+      'point': [2]
+    },
+    'SpatialCoverage': {
+      'CoordinateSystem': CoordinateSystem,
+      'CenterLongitude': 2
+    }
+  }
+  _add_SpatialCoverage(Spase, {'info': {'location': test['location']}})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
+
+
+  # geoLocation maps longitude, latitude, and elevation to WGS84 coverage.
+  Spase = {'NumericalData': {}}
+  test = {
+    'geoLocation': [2, 1, 3],
+    'SpatialCoverage': {
+      'CoordinateSystem': {
+        'CoordinateRepresentation': 'Spherical',
+        'CoordinateSystemName': 'WGS84'
+      },
+      'CenterLatitude': 1,
+      'CenterLongitude': 2,
+      'CenterElevation': 3,
+      'Description': ('Longitude and Latitude are given in degrees. '
+                      'Elevation is given in meters.')
+    }
+  }
+  _add_SpatialCoverage(Spase, {'info': {'geoLocation': test['geoLocation']}})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
+
+
+  # An unsupported location leaves the geoLocation coverage intact.
+  Spase = {'NumericalData': {}}
+  test = {
+    'geoLocation': [2, 1],
+    'location': {
+      'coordinateSystemName': 'UnknownCoordinateSystem',
+      'vectorComponents': ['latitude', 'longitude'],
+      'point': [4, 5]
+    },
+    'SpatialCoverage': {
+      'CoordinateSystem': {
+        'CoordinateRepresentation': 'Spherical',
+        'CoordinateSystemName': 'WGS84'
+      },
+      'CenterLatitude': 1,
+      'CenterLongitude': 2,
+      'Description': ('Longitude and Latitude are given in degrees. '
+                      'Elevation is given in meters.')
+    }
+  }
+  _add_SpatialCoverage(Spase, {'info': {
+    'geoLocation': test['geoLocation'],
+    'location': test['location']
+  }})
+  assert Spase['NumericalData']['SpatialCoverage'] == test['SpatialCoverage']
 
 
 def _add_ResourceHeader(Spase, dataset, about):
@@ -498,7 +840,8 @@ def _add_ResourceHeader(Spase, dataset, about):
       InformationURLs.append({
         'Name': 'Resource URL from HAPI metadata',
         'URL': resourceURL,
-        'Description': 'The URL in the resourceURL field in the HAPI /info response for this dataset.'
+        'Description': ('The URL in the resourceURL field in the HAPI /info response '
+                        'for this dataset.')
       })
 
     additionalMetadata = utilrsw.get_path(dataset, 'info.additionalMetadata')
@@ -511,7 +854,8 @@ def _add_ResourceHeader(Spase, dataset, about):
         desc = []
 
         if 'contentURL' not in additional and 'content' not in additional:
-          log.error(f"{dataset['id']}: additionalMetadata entry missing one of 'contentURL' or 'content'")
+          msg = f"{dataset['id']}: additionalMetadata entry missing one of 'contentURL' or 'content'"
+          log.error(msg)
           continue
 
         if 'contentURL' in additional:
@@ -519,7 +863,9 @@ def _add_ResourceHeader(Spase, dataset, about):
 
         if 'content' in additional:
           url = f"{dataset['server_url']}/info?dataset={dataset['id']}"
-          desc.append('Additional metadata content is available in the additionalMetadata/content node in the given URL')
+          msg = ('Additional metadata content is available in the '
+                 'additionalMetadata/content node in the given URL')
+          desc.append(msg)
           InformationURL['URL'] = url
 
         if 'name' in additional:
@@ -534,7 +880,8 @@ def _add_ResourceHeader(Spase, dataset, about):
           desc.append(f"Metadata schema: {additional['schemaURL']}")
 
 
-        note = 'The information in this InformationURL node is derived from an additionalMetadata node in HAPI /info response'
+        note = ('The information in this InformationURL node is derived from '
+                'an additionalMetadata node in HAPI /info response')
 
         if desc:
           InformationURL['Description'] = f'{" ".join(desc)}. {note}'
@@ -554,7 +901,7 @@ def _add_ResourceHeader(Spase, dataset, about):
 
   Spase['NumericalData']['ResourceHeader']['InformationURL'] = informationURLs(dataset)
 
-  now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+  now = datetime.datetime.now(datetime.UTC).strftime('%Y-%m-%dT%H:%M:%SZ')
   Spase['NumericalData']['ResourceHeader']['ReleaseDate'] = now
 
   x_SPASE = about.get('x_SPASE', {})
@@ -603,7 +950,9 @@ def _add_ResourceHeader(Spase, dataset, about):
     else:
       desc = f'{desc}. {extra}'
 
-  coda = 'The ReleaseDate is the date that this SPASE record was generated by an automated process. Changes are not tracked so the ReleaseDate may change when no changes have occured.'
+  coda = ('The ReleaseDate is the date that this SPASE record was generated by '
+          'an automated process. Changes are not tracked so the ReleaseDate may '
+          'change when no changes have occured.')
   if desc != '':
     desc = desc.rstrip('.')
     desc = f'{desc}. {coda}'
@@ -614,7 +963,8 @@ def _add_ResourceHeader(Spase, dataset, about):
 
   Note = ("This release date is the date the initial SPASE record was created "
           "by an automated process that does not track changes or update the "
-          "revision history if changes occur. See ResourceHeader/Description for additional information.")
+          "revision history if changes occur. See ResourceHeader/Description "
+          "for additional information.")
 
   Spase['NumericalData']['ResourceHeader']['RevisionHistory'] = {
     'RevisionEvent': {
@@ -634,4 +984,4 @@ def _add_ResourceHeader(Spase, dataset, about):
 
 
 if __name__ == '__main__':
-  run()
+  _add_SpatialCoverage_test()
