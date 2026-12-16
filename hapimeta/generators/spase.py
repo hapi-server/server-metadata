@@ -1,7 +1,4 @@
-import os
-import re
 from functools import lru_cache
-from urllib.parse import unquote, urlparse
 
 import utilrsw
 import hapimeta
@@ -16,6 +13,9 @@ This module reads HAPI server metadata from catalogs-all.pkl and generates
 SPASE NumericalData XML files.
 
 See spase.md for more information on the HAPI to SPASE mapping.
+
+Test using
+  python spase.py
 """
 
 def run():
@@ -41,6 +41,7 @@ def run():
 
 def spase(server_id, server_meta, schema, max_datasets=None, exit_on_exception=False, *,
           use_info_files=False):
+  import os
 
   Spase = _spase_stub()
 
@@ -98,12 +99,9 @@ def spase(server_id, server_meta, schema, max_datasets=None, exit_on_exception=F
                              cfg['config']['formatMap'],
                              cfg['config']['AccessInformation'])
       _add_Parameter(Spase, dataset, cfg['config']['hapi2spase']['parameter'])
+      _add_x_SPASE(Spase, dataset)
 
-      # This should be obtained from the SPASE/NumericalData schema
-      key_order = ['ResourceID', 'ResourceHeader', 'AccessInformation',
-                   'ProviderResourceName', 'MeasurementType', 'TemporalDescription',
-                   'SpatialCoverage', 'Caveats', 'Parameter']
-      Spase['NumericalData'] = utilrsw.reorder_dict(Spase['NumericalData'], key_order)
+      _reorder(Spase)
 
       valid = _validate(Spase, schema, exit_on_exception)
 
@@ -128,135 +126,9 @@ def spase(server_id, server_meta, schema, max_datasets=None, exit_on_exception=F
   return Spase
 
 
-def _xml_content(Spase):
-  import xmltodict
-
-  attr_keys = ('xmlns', 'xmlns:xsi', 'xsi:schemaLocation')
-  xml_root = {(f'@{k}' if k in attr_keys else k): v for k, v in Spase.items()}
-  return xmltodict.unparse({'Spase': xml_root}, pretty=True, indent='  ')
-
-
-def _read(outfile):
-  import xmltodict
-  with open(outfile, 'r', encoding='utf-8') as f:
-    content = f.read()
-  return xmltodict.parse(content)
-
-
-def _write(Spase, out_file):
-
-  # If out_file exists, read it and find ReleaseDate. Modify ReleaseDate in Spase
-  if os.path.exists(out_file):
-    try:
-      log.info(f"       Reading previous SPASE file {out_file}")
-      Spase_previous = _read(out_file)['Spase']
-    except Exception as e:
-      log.error(f"       Error reading previous SPASE file {out_file}: {e}")
-      return
-
-    p = 'NumericalData.ResourceHeader.RevisionHistory.RevisionEvent.ReleaseDate'
-    release_date_previous = utilrsw.get_path(Spase_previous, p)
-    if release_date_previous:
-      msg = f"       Using previous RevisionEvent.ReleaseDate of {release_date_previous}."
-      log.info(msg)
-      Spase = utilrsw.set_path(Spase, release_date_previous, p)
-
-  xml_content = _xml_content(Spase)
-  log.info(f'       Writing {out_file}')
-  utilrsw.write(out_file, xml_content)
-
-  if False:
-    json_file = out_file.replace('.xml', '.json')
-    log.info(f'       Writing {json_file}')
-    utilrsw.write(json_file, Spase)
-
-
-@lru_cache(maxsize=1)
-def _read_schema():
-  config = cfg['config']['Spase']
-  schema_url = _schema_xsd_url(config['SchemaURL'], config['Version'])
-  file = os.path.join(hapimeta.DATA_DIR, 'tmp', schema_url.split('/')[-1])
-  os.makedirs(os.path.dirname(file), exist_ok=True)
-  if not os.path.exists(file):
-    log.info(f"Downloading {schema_url} to {file}")
-  else:
-    log.info(f"Reading {file}")
-  response = utilrsw.net.get_conditional(schema_url, file=file, stream=False, progress=False)
-  return response['data']
-
-
-def _validate(Spase, schema, exit_on_exception=False):
-  """Validate the in-memory record before writing; return whether it is valid."""
-  from lxml import etree
-
-  schema_url = _schema_xsd_url(Spase['xmlns'], Spase['Version'])
-  resource_id = Spase['NumericalData'].get('ResourceID', '<unknown ResourceID>')
-
-  try:
-    schema = etree.XMLSchema(etree.fromstring(schema))
-    log.info(f'       Validating {resource_id} against {schema_url.split("/")[-1]}')
-    doc = etree.fromstring(_xml_content(Spase).encode('utf-8'))
-    if not schema.validate(doc):
-      for error in schema.error_log:
-        log.error(f'        {resource_id}: {error}')
-      if exit_on_exception:
-        raise ValueError(f"SPASE validation failed for {resource_id}")
-      return False
-    log.info('       Valid')
-    return True
-  except (etree.LxmlError, ValueError, TypeError) as e:
-    log.error(f'       Error validating {resource_id}: {e}')
-    if exit_on_exception:
-      raise
-    return False
-
-
-def _schema_xsd_url(schema_url, version):
-  return f'{schema_url}/spase-{version}.xsd'
-
-
-def _spase_stub():
-  config = cfg['config']['Spase']
-  SchemaURL = config.get('SchemaURL', None)
-  Version = config.get('Version')
-  Spase = {
-    'xmlns': SchemaURL,
-    'xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
-    'xsi:schemaLocation': f'{SchemaURL} {_schema_xsd_url(SchemaURL, Version)}',
-    'Version': Version,
-    'NumericalData': {
-      'AccessInformation': [],
-      'Parameter': []
-    }
-  }
-  return Spase
-
-
-def _normalize_datetime(value):
-  """Ensure a date/datetime string has a time component for SPASE schema compliance.
-
-  E.g. '2016-12-31Z' -> '2016-12-31T00:00:00Z'
-       '2016-12-31'  -> '2016-12-31T00:00:00Z'
-  """
-  from hapiclient import hapitime2datetime
-  value_dt = hapitime2datetime(value, allow_missing_Z=True)[0]
-  return value_dt.strftime('%Y-%m-%dT%H:%M:%SZ')
-
-
-def _spase_coordinate_systems():
-  """Return the CoordinateSystemName values in the configured SPASE XSD."""
-  from lxml import etree
-
-  schema = etree.fromstring(_read_schema())
-  namespaces = {'xs': 'http://www.w3.org/2001/XMLSchema'}
-  path = "./xs:simpleType[@name='CoordinateSystemName']/xs:restriction/xs:enumeration"
-  values = schema.findall(path, namespaces=namespaces)
-  if not values:
-    raise ValueError('No CoordinateSystemName values found in the SPASE XSD.')
-  return [value.attrib['value'] for value in values]
-
-
 def _add_NumericalData(Spase, dataset, map):
+  import re
+
   resource_id = utilrsw.get_path(dataset, 'info.resourceID', default='')
   if not isinstance(resource_id, str) or re.fullmatch(r'[^:]+://[^/]+/.+', resource_id) is None:
     # SPASE schema requires ResourceID to match [^:]+://[^/]+/.+
@@ -285,7 +157,9 @@ def _add_Parameter(Spase, dataset, map):
       Parameter = utilrsw.map_dict(parameter, map)
       Parameters.append(Parameter)
       units = parameter.get('units', None)
-      if isinstance(units, str) and parameter['units'].lower() == 'UTC':
+      if units is not None:
+        Parameter['Units'] = units
+      if isinstance(units, str) and parameter['units'].lower() == 'utc':
         Parameter['Support'] = {'SupportQuantity': 'Temporal'}
       else:
         Parameter['Undefined'] = {'UndefinedQuantity': 'NotProvided'}
@@ -379,8 +253,33 @@ def _add_AccessInformation(Spase, dataset, about, capabilities, formatMap, templ
 
     return desc.rstrip('.') + '.'
 
-  data_formats = formats(capabilities)
+  def rights():
+    licenseURL = utilrsw.get_path(dataset, 'info.licenseURL')
+    if licenseURL is not None:
+      if isinstance(licenseURL, str):
+        licenseURL = [licenseURL]
 
+      from urllib.parse import unquote, urlparse
+      Rights = []
+      for url in licenseURL:
+        Right = {'RightsURI': url}
+        parsed = urlparse(url)
+        path_parts = parsed.path.rstrip('/').split('/')
+        if parsed.hostname in ('spdx.org', 'www.spdx.org') and len(path_parts) >= 3 and path_parts[-2] == 'licenses':
+          identifier = unquote(path_parts[-1])
+          identifier = identifier.removesuffix('.html')
+          if identifier:
+            Right = {
+              'SchemeURI': 'https://spdx.org/licenses/',
+              'RightsIdentifierScheme': 'SPDX',
+              'RightsIdentifier': identifier,
+              'RightsURI': url
+            }
+        Rights.append(Right)
+
+      return Rights
+
+  data_formats = formats(capabilities)
 
   AccessInformation = copy.deepcopy(template)
 
@@ -433,43 +332,11 @@ def _add_AccessInformation(Spase, dataset, about, capabilities, formatMap, templ
   else:
     del AccessInformation[2]
 
-  licenseURL = utilrsw.get_path(dataset, 'info.licenseURL')
-  if licenseURL is not None:
-    if isinstance(licenseURL, str):
-      licenseURL = [licenseURL]
-
-    Rights = []
-    for url in licenseURL:
-      Right = {'RightsURI': url}
-      parsed = urlparse(url)
-      path_parts = parsed.path.rstrip('/').split('/')
-      if parsed.hostname in ('spdx.org', 'www.spdx.org') and len(path_parts) >= 3 and path_parts[-2] == 'licenses':
-        identifier = unquote(path_parts[-1])
-        identifier = identifier.removesuffix('.html')
-        if identifier:
-          Right = {
-            'SchemeURI': f'https://spdx.org/licenses/{identifier}.html',
-            'RightsIdentifierScheme': 'SPDX',
-            'RightsIdentifier': identifier,
-            'RightsURI': url
-          }
-      Rights.append(Right)
-
+  Rights = rights()
+  if Rights is not None:
     for i in range(len(AccessInformation)):
       # RightsList occurs at most once, while Rights may occur multiple times.
       AccessInformation[i]['RightsList'] = {'Rights': copy.deepcopy(Rights)}
-
-  # TODO: These should be obtained from SPASE schema, not hardcoded here.
-  access_info_key_order = ['RepositoryID', 'Availability', 'AccessRights',
-                           'RightsList', 'AccessURL', 'Format',
-                           'Acknowledgement']
-  access_url_key_order = ['Name', 'URL', 'Style', 'ProductKey', 'Description',
-                          'Language']
-  for i in range(len(AccessInformation)):
-    AccessInformation[i]['AccessURL'] = utilrsw.reorder_dict(
-      AccessInformation[i]['AccessURL'], access_url_key_order
-    )
-    AccessInformation[i] = utilrsw.reorder_dict(AccessInformation[i], access_info_key_order)
 
   Spase['NumericalData']['AccessInformation'] = AccessInformation
 
@@ -510,6 +377,8 @@ def _add_SpatialCoverage(Spase, dataset):
     desc = "Longitude and Latitude are given in degrees. Elevation is given in meters."
     Spase['NumericalData']['SpatialCoverage']['Description'] = desc
 
+    return
+
   # location given; no geoLocation.
   location = utilrsw.get_path(dataset, 'info.location')
   if location is None:
@@ -524,26 +393,30 @@ def _add_SpatialCoverage(Spase, dataset):
 
   if CoordinateSystemName is None:
     # SPASE requires both CoordinateSystemName and CoordinateRepresentation
+    log.warning("       CoordinateSystemName is None. Not adding "
+                "SpatialCoverage/CoordinateSystem.")
     return
 
   vectorComponents = utilrsw.get_path(location, 'vectorComponents')
-
-  # If one of latitude, longitude, or altitude is present, CoordinateRepresentation
-  # is Spherical. If not, don't create SpatialCoverage because SPASE only supports
-  # spherical positional information.
-  if not set(vectorComponents) & {'latitude', 'longitude', 'altitude'}:
+  if vectorComponents is None:
+    log.warning("       vectorComponents is None. Not adding SpatialCoverage.")
     return
 
-  CoordinateRepresentation = 'Spherical'
+  # If one of latitude, longitude, or altitude is present, set CoordinateRepresentation
+  # to Spherical. If not, don't create SpatialCoverage because SPASE only supports
+  # spherical positional information.
+  if not set(vectorComponents) & {'latitude', 'longitude', 'altitude'}:
+    # If intersection is empty, return without adding SpatialCoverage.
+    return
 
   Spase['NumericalData']['SpatialCoverage'] = {
     'CoordinateSystem': {
-      'CoordinateRepresentation': CoordinateRepresentation,
+      'CoordinateRepresentation': 'Spherical',
       'CoordinateSystemName': CoordinateSystemName
     }
   }
 
-  coverage = Spase['NumericalData']['SpatialCoverage']
+  SpatialCoverage = Spase['NumericalData']['SpatialCoverage']
   center_fields = {
     'latitude': 'CenterLatitude',
     'longitude': 'CenterLongitude',
@@ -552,19 +425,24 @@ def _add_SpatialCoverage(Spase, dataset):
   point = utilrsw.get_path(location, 'point')
   for component, field in center_fields.items():
     if component in vectorComponents:
-      coverage[field] = point[vectorComponents.index(component)]
+      # Map the component value to the corresponding SPASE center field.
+      SpatialCoverage[field] = point[vectorComponents.index(component)]
 
   units = utilrsw.get_path(location, 'units')
-  if units is not None:
-    if isinstance(units, str):
-      units = [units]
-    if len(units) == 1:
-      units = units * len(vectorComponents)
-    desc = ', '.join(f"{center_fields[component]} units: {units[idx]}"
-                      for idx, component in enumerate(vectorComponents)
-                      if component in center_fields and idx < len(units))
-    if desc:
-      coverage['Description'] = desc
+  if units is None:
+    return
+
+  if isinstance(units, str):
+    units = [units]
+
+  if len(units) == 1:
+    units = units * len(vectorComponents)
+
+  desc = []
+  for idx, component in enumerate(vectorComponents):
+    if component in center_fields and idx < len(units):
+      desc.append(f"{center_fields[component]} units: {units[idx]}")
+  SpatialCoverage['Description'] = ', '.join(desc)
 
 
 def _add_SpatialCoverage_test():
@@ -581,7 +459,7 @@ def _add_SpatialCoverage_test():
       'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
       'vectorComponents': ['x', 'y', 'z'],
       'point': [1, 2, 3],
-      'units': ['deg', 'deg', 'km']
+      'units': ['m', 'm', 'km']
     },
     'SpatialCoverage': None
   }
@@ -596,7 +474,7 @@ def _add_SpatialCoverage_test():
       'coordinateSystemName': CoordinateSystem['CoordinateSystemName'],
       'vectorComponents': ['x', 'y', 'altitude'],
       'point': [1, 2, 3],
-      'units': ['deg', 'deg', 'km']
+      'units': ['m', 'm', 'km']
     },
     'SpatialCoverage': {
       'CoordinateSystem': CoordinateSystem,
@@ -821,9 +699,11 @@ def _add_ResourceHeader(Spase, dataset, about):
   def extract_doi(doi_string):
     DOI = None
     if doi_string.startswith('https://doi.org/'):
-      DOI = doi_string[len('https://doi.org/'):]
+      return DOI
+      #DOI = doi_string[len('https://doi.org/'):]
     if doi_string.startswith('doi:'):
-      DOI = doi_string[len('doi:'):]
+      return DOI
+      #DOI = doi_string[len('doi:'):]
     return DOI
 
   def informationURLs(dataset):
@@ -973,15 +853,580 @@ def _add_ResourceHeader(Spase, dataset, about):
     }
   }
 
-  # SPASE schema requires InformationURL after ReleaseDate/DOI/Contact
+
+def _add_x_SPASE(Spase, dataset):
+  import copy
+
+  def merge(base, override):
+    for key, value in override.items():
+      if isinstance(value, dict) and isinstance(base.get(key), dict):
+        merge(base[key], value)
+      else:
+        base[key] = copy.deepcopy(value)
+
+  additionalMetadata = utilrsw.get_path(dataset, 'info.additionalMetadata')
+  if additionalMetadata is None:
+    return
+  if isinstance(additionalMetadata, dict):
+    additionalMetadata = [additionalMetadata]
+
+  NumericalData = copy.deepcopy(Spase['NumericalData'])
+  for idx, additional in enumerate(additionalMetadata):
+    source = f"{dataset['id']}: additionalMetadata[{idx}]"
+    schema_url = additional.get('schemaURL')
+    spase_schema = isinstance(schema_url, str) and schema_url.startswith(
+      'http://www.spase-group.org/data/schema/'
+    )
+    content = additional.get('content')
+    numerical_data = isinstance(content, dict) and 'NumericalData' in content
+    if spase_schema != numerical_data:
+      missing = 'content.NumericalData' if spase_schema else 'a SPASE schemaURL'
+      log.warning(f"{source}: missing {missing}. Not applying SPASE additions.")
+    if not (spase_schema and numerical_data):
+      continue
+
+    additions = content['NumericalData']
+    if not isinstance(additions, dict):
+      raise ValueError(f"{source}: content.NumericalData must be an object.")
+    if 'AccessInformation' in additions:
+      access = additions['AccessInformation']
+      if not isinstance(access, list) or len(access) != 2:
+        raise ValueError(f"{source}: AccessInformation must be an array of exactly two elements.")
+      if not all(isinstance(entry, dict) for entry in access):
+        raise ValueError(f"{source}: AccessInformation elements must be objects.")
+      for i, entry in enumerate(access):
+        merge(NumericalData['AccessInformation'][i], entry)
+
+    if 'Parameter' in additions:
+      parameter_additions = additions['Parameter']
+      if not isinstance(parameter_additions, list):
+        raise ValueError(f"{source}: Parameter must be an array.")
+      parameters = {parameter['ParameterKey']: parameter
+                    for parameter in NumericalData.get('Parameter', [])}
+      original_units = {parameter['ParameterKey']: parameter.get('Units')
+                        for parameter in Spase['NumericalData'].get('Parameter', [])}
+      quantity_fields = ('Field', 'Particle', 'Wave', 'Mixed', 'Support', 'Undefined')
+      for parameter in parameter_additions:
+        if not isinstance(parameter, dict):
+          raise ValueError(f"{source}: Parameter elements must be objects.")
+        key = parameter.get('ParameterKey')
+        if not isinstance(key, str) or key not in parameters:
+          raise ValueError(f"{source}: ParameterKey {key!r} does not match a HAPI parameter.")
+        if 'Name' in parameter:
+          raise ValueError(f"{source}: Parameter {key!r}: Name cannot be supplied in SPASE additions.")
+        units = original_units[key]
+        if 'Units' in parameter and units is not None and parameter['Units'] != units:
+          raise ValueError(f"{source}: Parameter {key!r}: Units conflict with HAPI units {units!r}.")
+        quantities = [field for field in quantity_fields if field in parameter]
+        if len(quantities) > 1:
+          raise ValueError(f"{source}: Parameter {key!r}: only one quantity type may be supplied.")
+        if quantities:
+          for field in quantity_fields:
+            if field != quantities[0]:
+              parameters[key].pop(field, None)
+        merge(parameters[key], parameter)
+
+    merge(NumericalData, {key: value for key, value in additions.items()
+                          if key not in ('AccessInformation', 'Parameter')})
+
+  Spase['NumericalData'] = NumericalData
+
+
+def _add_x_SPASE_test():
+  import copy
+  from unittest.mock import patch
+
+  schema_url = 'http://www.spase-group.org/data/schema/spase-2.8.0.xsd'
+
+  default_spase1 = {
+    'NumericalData': {
+      'ResourceHeader': {
+        'ResourceName': 'Default name',
+        'Contact': [{'PersonID': 'spase://SMWG/Person/UNKNOWN', 'Role': 'HostContact'}]
+      },
+      'AccessInformation': [
+        {'RepositoryID': 'spase://SMWG/Repository/UNKNOWN1',
+         'AccessURL': {'URL': 'https://example.org/hapi'},
+         'Format': ['CSV']
+        },
+        {'RepositoryID': 'spase://SMWG/Repository/UNKNOWN2',
+         'AccessURL': {'URL': 'https://example.org/explorer'},
+         'Format': ['PNG']
+        }
+      ]
+    }
+  }
+
+  additionalMetadata1 = {
+    'schemaURL': schema_url,
+    'content': {
+      'NumericalData': {
+        'ResourceHeader': {
+          'Contact': [
+            {
+              'PersonID': 'spase://SMWG/Person/UNKNOWN',
+              'Role': 'MetadataContact'
+          }
+          ]
+        },
+        'AccessInformation': [
+          {
+            'RepositoryID': 'spase://SMWG/Repository/Info',
+            'Format': ['JSON']
+          },
+          {
+            'Acknowledgement': 'Dataset citation',
+            'AccessURL': {'Name': 'Explorer'}
+          }
+        ],
+        'InstrumentID': ['spase://SMWG/Instrument/UNKNOWN']
+      }
+    }
+  }
+
+  dataset = {
+    'id': 'test',
+    'info': {
+      'additionalMetadata': additionalMetadata1
+    }
+  }
+
+  original = copy.deepcopy(dataset)
+  Spase = copy.deepcopy(default_spase1)
+  _add_x_SPASE(Spase, dataset)
+  assert dataset == original
+
+  data = Spase['NumericalData']
+  assert data['ResourceHeader']['ResourceName'] == default_spase1['NumericalData']['ResourceHeader']['ResourceName']
+  assert data['ResourceHeader']['Contact'] == additionalMetadata1['content']['NumericalData']['ResourceHeader']['Contact']
+  assert data['AccessInformation'][0]['RepositoryID'] == additionalMetadata1['content']['NumericalData']['AccessInformation'][0]['RepositoryID']
+  assert data['AccessInformation'][0]['Format'] == additionalMetadata1['content']['NumericalData']['AccessInformation'][0]['Format']
+  assert data['AccessInformation'][1]['RepositoryID'] == default_spase1['NumericalData']['AccessInformation'][1]['RepositoryID']
+  assert data['AccessInformation'][1]['Acknowledgement'] == additionalMetadata1['content']['NumericalData']['AccessInformation'][1]['Acknowledgement']
+  for i in range(2):
+    url = default_spase1['NumericalData']['AccessInformation'][i]['AccessURL']['URL']
+    assert data['AccessInformation'][i]['AccessURL']['URL'] == url
+  assert data['AccessInformation'][1]['AccessURL']['Name'] == additionalMetadata1['content']['NumericalData']['AccessInformation'][1].get('AccessURL', {}).get('Name', '')
+  assert data['InstrumentID'] == additionalMetadata1['content']['NumericalData']['InstrumentID']
+
+  # Check that modifying the Spase data does not affect the original dataset
+  data['InstrumentID'].append('spase://SMWG/Instrument/Another')
+  assert dataset == original
+
+
+  contacts = [
+    {'PersonID': 'spase://SMWG/Person/First', 'Role': 'MetadataContact'},
+    {'PersonID': 'spase://SMWG/Person/Second', 'Role': 'MetadataContact'}
+  ]
+  additionalMetadata2 = {
+    'schemaURL': schema_url,
+    'content': {
+      'NumericalData': {
+        'ResourceHeader': {
+          'Contact': contacts, 'ResourceName': 'Override name'
+        }
+      }
+    }
+  }
+  dataset = {
+    'id': 'test',
+    'info': {
+      'additionalMetadata': [additionalMetadata1, additionalMetadata2]
+    }
+  }
+  Spase = copy.deepcopy(default_spase1)
+  _add_x_SPASE(Spase, dataset)
+  assert Spase['NumericalData']['ResourceHeader']['Contact'] == contacts
+  assert Spase['NumericalData']['ResourceHeader']['ResourceName'] == additionalMetadata2['content']['NumericalData']['ResourceHeader']['ResourceName']
+  assert Spase['NumericalData']['InstrumentID'] == additionalMetadata1['content']['NumericalData']['InstrumentID']
+
+
+  warning_tests = [
+    ({'schemaURL': schema_url}, 1),
+    (
+      {'content':
+        {
+          'NumericalData': additionalMetadata1['content']['NumericalData']}
+        },
+      1
+    ),
+    (
+      {
+        'schemaURL': 'https://example.org/schema',
+        'content': {
+          'NumericalData': additionalMetadata1['content']['NumericalData']}
+      },
+      1
+    ),
+    (
+      {
+        'schemaURL': 'https://example.org/schema',
+        'content':
+          {'Other':
+            {}}
+          },
+      0
+    ),
+    (
+      {
+        'contentURL': 'https://example.org/metadata'
+      },
+      0
+    )
+  ]
+  for metadata, warning_count in warning_tests:
+    Spase = copy.deepcopy(default_spase1)
+    with patch(__name__ + '.log') as logger:
+      _add_x_SPASE(Spase, {'id': 'test', 'info': {'additionalMetadata': metadata}})
+      assert logger.warning.call_count == warning_count
+    assert Spase == default_spase1
+
+  for AccessInformation in ({}, [], [{}], [{}, {}, {}], None, 'xx', [None, {}]):
+    invalid = {
+      'schemaURL': schema_url,
+      'content': {
+        'NumericalData': {
+          'AccessInformation': AccessInformation
+        }
+      }
+    }
+    dataset = {
+      'id': 'test',
+      'info': {
+        'additionalMetadata': [additionalMetadata1, invalid]
+      }
+    }
+    Spase = copy.deepcopy(default_spase1)
+    try:
+      _add_x_SPASE(Spase, dataset)
+    except ValueError as error:
+      assert 'AccessInformation' in str(error)
+    else:
+      raise AssertionError(f'Invalid AccessInformation accepted: {AccessInformation!r}')
+    assert Spase == default_spase1
+
+
+def _add_x_SPASE_Parameter_test():
+  import copy
+
+  dataset = {
+    'id': 'test',
+    'info': {
+      'parameters': [
+        {
+          'name': 'Time',
+          'units': 'UTC',
+          'description': 'Time of the observation'
+        },
+        {
+          'name': 'parameterA',
+          'units': 'nT',
+          'description': 'Description of parameterA'
+        }
+      ],
+      'additionalMetadata': {
+        'schemaURL': 'http://www.spase-group.org/data/schema/spase-2.8.0.xsd',
+        'content': {
+          'NumericalData': {
+            'Parameter': [
+              {
+                'ParameterKey': 'parameterA',
+                'ValidMin': -65534.0,
+                'ValidMax': 65534.0,
+                'Units': 'nT'
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+  default_spase = {
+    'NumericalData': {}
+  }
+  _add_Parameter(default_spase, dataset, cfg['config']['hapi2spase']['parameter'])
+  original = copy.deepcopy(dataset)
+  Spase = copy.deepcopy(default_spase)
+  _add_x_SPASE(Spase, dataset)
+
+  parameters = Spase['NumericalData']['Parameter']
+  assert [parameter['ParameterKey'] for parameter in parameters] == ['Time', 'parameterA']
+  assert parameters[0] == default_spase['NumericalData']['Parameter'][0]
+  assert parameters[1]['Name'] == 'parameterA'
+  assert parameters[1]['Description'] == 'Description of parameterA'
+  assert parameters[1]['Units'] == 'nT'
+  assert parameters[1]['ValidMin'] == -65534.0
+  assert parameters[1]['ValidMax'] == 65534.0
+  assert dataset == original
+
+  additionalMetadata2 = copy.deepcopy(dataset['info']['additionalMetadata'])
+  additionalMetadata2['content']['NumericalData']['Parameter'] = [
+    {
+      'ParameterKey': 'parameterA',
+      'ValidMin': -100.0,
+      'Field': {
+        'FieldQuantity': 'Magnetic'
+      }
+    },
+    {
+      'ParameterKey': 'Time',
+      'Description': 'Updated time description'
+    }
+  ]
+  dataset['info']['additionalMetadata'] = [
+    original['info']['additionalMetadata'],
+    additionalMetadata2
+  ]
+  Spase = copy.deepcopy(default_spase)
+  _add_x_SPASE(Spase, dataset)
+  parameters = Spase['NumericalData']['Parameter']
+  assert parameters[0]['Description'] == 'Updated time description'
+  assert parameters[1]['ValidMin'] == -100.0
+  assert parameters[1]['ValidMax'] == 65534.0
+  assert parameters[1]['Field']['FieldQuantity'] == 'Magnetic'
+  assert 'Undefined' not in parameters[1]
+
+  error_tests = [
+    ({}, 'Parameter must be an array'),
+    ([None], 'Parameter elements must be objects'),
+    (
+      [
+        {
+          'ValidMin': -1.0
+        }
+      ],
+      'does not match a HAPI parameter'
+    ),
+    (
+      [
+        {
+          'ParameterKey': 'unknown'
+        }
+      ],
+      'does not match a HAPI parameter'
+    ),
+    (
+      [
+        {
+          'ParameterKey': 'parameterA',
+          'Name': 'Hello'
+        }
+      ],
+      'Name cannot be supplied'
+    ),
+    (
+      [
+        {
+          'ParameterKey': 'parameterA',
+          'Units': 'mT'
+        }
+      ],
+      'Units conflict'
+    ),
+    (
+      [
+        {
+          'ParameterKey': 'parameterA',
+          'Field': {},
+          'Support': {}
+        }
+      ],
+      'only one quantity type'
+    )
+  ]
+  for parameter_additions, message in error_tests:
+    dataset = copy.deepcopy(original)
+    dataset['info']['additionalMetadata']['content']['NumericalData']['Parameter'] = parameter_additions
+    Spase = copy.deepcopy(default_spase)
+    try:
+      _add_x_SPASE(Spase, dataset)
+    except ValueError as error:
+      assert message in str(error)
+    else:
+      raise AssertionError(f'Invalid Parameter additions accepted: {parameter_additions!r}')
+    assert Spase == default_spase
+
+  dataset = copy.deepcopy(original)
+  del dataset['info']['parameters'][1]['units']
+  Spase = {
+    'NumericalData': {}
+  }
+  _add_Parameter(Spase, dataset, cfg['config']['hapi2spase']['parameter'])
+  _add_x_SPASE(Spase, dataset)
+  assert Spase['NumericalData']['Parameter'][1]['Units'] == 'nT'
+
+
+def _reorder(Spase):
+  # TODO: These should be obtained from the SPASE schema, not hardcoded here.
+  key_order = ['ResourceID', 'NamingAuthority', 'ResourceType', 'ResourceHeader',
+               'AccessInformation', 'ProcessingLevel', 'ProviderName',
+               'ProviderResourceName', 'ProviderProcessingLevel', 'ProviderVersion',
+               'InstrumentID', 'MeasurementType', 'TemporalDescription',
+               'SpectralRange', 'ObservedRegion', 'SpatialCoverage', 'Caveats',
+               'Keyword', 'InputResourceID', 'Parameter', 'Extension']
   rh_key_order = ['ResourceName', 'AlternateName', 'DOI', 'ReleaseDate', 'RevisionHistory',
                    'Description', 'Acknowledgement', 'PublicationInfo', 'Contact',
                    'InformationURL', 'Association', 'PriorID']
+  access_info_key_order = ['RepositoryID', 'Availability', 'AccessRights',
+                           'RightsList', 'AccessURL', 'Format',
+                           'Acknowledgement']
+  access_url_key_order = ['Name', 'URL', 'Style', 'ProductKey', 'Description',
+                          'Language']
+  parameter_key_order = ['Name', 'Set', 'ParameterKey', 'Description', 'UCD',
+                          'Caveats', 'Cadence', 'CadenceMin', 'CadenceMax', 'Units',
+                          'UnitsConversion', 'StandardUnits', 'CoordinateSystem',
+                          'RenderingHints', 'Structure', 'ValidMin', 'ValidMax',
+                          'FillValue', 'Field', 'Particle', 'Wave', 'Mixed',
+                          'Support', 'Undefined', 'SpatialCoverage']
 
-  Spase['NumericalData']['ResourceHeader'] = utilrsw.reorder_dict(
-    Spase['NumericalData']['ResourceHeader'], rh_key_order
+  NumericalData = Spase['NumericalData']
+  NumericalData['ResourceHeader'] = utilrsw.reorder_dict(
+    NumericalData['ResourceHeader'], rh_key_order
   )
+  AccessInformation = NumericalData['AccessInformation']
+  for i in range(len(AccessInformation)):
+    AccessInformation[i]['AccessURL'] = utilrsw.reorder_dict(
+      AccessInformation[i]['AccessURL'], access_url_key_order
+    )
+    AccessInformation[i] = utilrsw.reorder_dict(AccessInformation[i], access_info_key_order)
+  Parameters = NumericalData.get('Parameter', [])
+  for i in range(len(Parameters)):
+    Parameters[i] = utilrsw.reorder_dict(Parameters[i], parameter_key_order)
+  Spase['NumericalData'] = utilrsw.reorder_dict(NumericalData, key_order)
+
+
+def _xml_content(Spase):
+  import xmltodict
+
+  attr_keys = ('xmlns', 'xmlns:xsi', 'xsi:schemaLocation')
+  xml_root = {(f'@{k}' if k in attr_keys else k): v for k, v in Spase.items()}
+  return xmltodict.unparse({'Spase': xml_root}, pretty=True, indent='  ')
+
+
+def _read(outfile):
+  import xmltodict
+  with open(outfile, 'r', encoding='utf-8') as f:
+    content = f.read()
+  return xmltodict.parse(content)
+
+
+def _write(Spase, out_file):
+  import os
+
+  # If out_file exists, read it and find ReleaseDate. Modify ReleaseDate in Spase
+  if os.path.exists(out_file):
+    try:
+      log.info(f"       Reading previous SPASE file {out_file}")
+      Spase_previous = _read(out_file)['Spase']
+    except Exception as e:
+      log.error(f"       Error reading previous SPASE file {out_file}: {e}")
+      return
+
+    p = 'NumericalData.ResourceHeader.RevisionHistory.RevisionEvent.ReleaseDate'
+    release_date_previous = utilrsw.get_path(Spase_previous, p)
+    if release_date_previous:
+      msg = f"       Using previous RevisionEvent.ReleaseDate of {release_date_previous}."
+      log.info(msg)
+      Spase = utilrsw.set_path(Spase, release_date_previous, p)
+
+  xml_content = _xml_content(Spase)
+  log.info(f'       Writing {out_file}')
+  utilrsw.write(out_file, xml_content)
+
+  if False:
+    json_file = out_file.replace('.xml', '.json')
+    log.info(f'       Writing {json_file}')
+    utilrsw.write(json_file, Spase)
+
+
+@lru_cache(maxsize=1)
+def _read_schema():
+  import os
+
+  config = cfg['config']['Spase']
+  schema_url = _schema_xsd_url(config['SchemaURL'], config['Version'])
+  file = os.path.join(hapimeta.DATA_DIR, 'tmp', schema_url.split('/')[-1])
+  os.makedirs(os.path.dirname(file), exist_ok=True)
+  if not os.path.exists(file):
+    log.info(f"Downloading {schema_url} to {file}")
+  else:
+    log.info(f"Reading {file}")
+  response = utilrsw.net.get_conditional(schema_url, file=file, stream=False, progress=False)
+  return response['data']
+
+
+def _validate(Spase, schema, exit_on_exception=False):
+  """Validate the in-memory record before writing; return whether it is valid."""
+  from lxml import etree
+
+  schema_url = _schema_xsd_url(Spase['xmlns'], Spase['Version'])
+  resource_id = Spase['NumericalData'].get('ResourceID', '<unknown ResourceID>')
+
+  try:
+    schema = etree.XMLSchema(etree.fromstring(schema))
+    log.info(f'       Validating against {schema_url.split("/")[-1]}')
+    doc = etree.fromstring(_xml_content(Spase).encode('utf-8'))
+    if not schema.validate(doc):
+      for error in schema.error_log:
+        log.error(f'        {error}')
+      if exit_on_exception:
+        raise ValueError(f"SPASE validation failed for {resource_id}")
+      return False
+    log.info('       Valid')
+    return True
+  except (etree.LxmlError, ValueError, TypeError) as e:
+    log.error(f'       Validation error: {e}')
+    if exit_on_exception:
+      raise
+    return False
+
+
+def _schema_xsd_url(schema_url, version):
+  return f'{schema_url}/spase-{version}.xsd'
+
+
+def _spase_stub():
+  config = cfg['config']['Spase']
+  SchemaURL = config.get('SchemaURL', None)
+  Version = config.get('Version')
+  Spase = {
+    'xmlns': SchemaURL,
+    'xmlns:xsi': 'http://www.w3.org/2001/XMLSchema-instance',
+    'xsi:schemaLocation': f'{SchemaURL} {_schema_xsd_url(SchemaURL, Version)}',
+    'Version': Version,
+    'NumericalData': {
+      'AccessInformation': [],
+      'Parameter': []
+    }
+  }
+  return Spase
+
+
+def _normalize_datetime(value):
+  """Ensure a date/datetime string has a time component for SPASE schema compliance.
+
+  E.g. '2016-12-31Z' -> '2016-12-31T00:00:00Z'
+       '2016-12-31'  -> '2016-12-31T00:00:00Z'
+  """
+  from hapiclient import hapitime2datetime
+  value_dt = hapitime2datetime(value, allow_missing_Z=True)[0]
+  return value_dt.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def _spase_coordinate_systems():
+  """Return the CoordinateSystemName values in the configured SPASE XSD."""
+  from lxml import etree
+
+  schema = etree.fromstring(_read_schema())
+  namespaces = {'xs': 'http://www.w3.org/2001/XMLSchema'}
+  path = "./xs:simpleType[@name='CoordinateSystemName']/xs:restriction/xs:enumeration"
+  values = schema.findall(path, namespaces=namespaces)
+  if not values:
+    raise ValueError('No CoordinateSystemName values found in the SPASE XSD.')
+  return [value.attrib['value'] for value in values]
 
 
 if __name__ == '__main__':
   _add_SpatialCoverage_test()
+  _add_x_SPASE_test()
+  _add_x_SPASE_Parameter_test()

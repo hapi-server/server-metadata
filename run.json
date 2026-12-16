@@ -110,7 +110,7 @@
       },
       "AccessInformation": [
         {
-          "RepositoryID": "spase://SMWG/Repository/?",
+          "RepositoryID": "spase://SMWG/Repository/UNKNOWN",
           "Availability": "Online",
           "AccessRights": "Open",
           "Format": ["CSV", "Binary", "JSON"],
@@ -123,7 +123,7 @@
           }
         },
         {
-          "RepositoryID": "spase://SMWG/Repository/?",
+          "RepositoryID": "spase://SMWG/Repository/UNKNOWN",
           "Availability": "Online",
           "AccessRights": "Open",
           "Format": ["PNG", "PDF"],
@@ -157,7 +157,6 @@
       },
       "hapi2spase": {
         "dataset": {
-          "id": "ProviderResourceName",
           "title": "ResourceHeader/ResourceName",
           "info/description": "ResourceHeader/Description",
           "info/startDate": "TemporalDescription/TimeSpan/StartDate",
