@@ -55,6 +55,7 @@ def _dict_diff(old, new, ignore=None):
 
 def _update(servers, lasts_fname, defaults_fname,
             timeout=20, retries=3, simulate=False):
+  import copy
 
   keys_added = ['x_LastUpdateAttempt',
                 'x_LastUpdateError',
@@ -80,6 +81,10 @@ def _update(servers, lasts_fname, defaults_fname,
     return defaults
 
   abouts_updated = []
+  last_indices = {}
+  if servers is not None:
+    abouts_updated = copy.deepcopy(lasts)
+    last_indices = {about['x_url']: idx for idx, about in enumerate(lasts)}
   for default in defaults:
 
     if servers is not None and default['id'] not in servers:
@@ -152,7 +157,10 @@ def _update(servers, lasts_fname, defaults_fname,
       about_updated['x_LastChange'] = utilrsw.time.utc_now()
       about_updated['x_LastChangeDiff'] = diff
 
-    abouts_updated.append(about_updated)
+    if default['x_url'] in last_indices:
+      abouts_updated[last_indices[default['x_url']]] = about_updated
+    else:
+      abouts_updated.append(about_updated)
 
   return abouts_updated
 
