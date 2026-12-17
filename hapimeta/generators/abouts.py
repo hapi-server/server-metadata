@@ -32,9 +32,8 @@ def abouts(servers_only=None):
 
   _write_legacy()
 
-  if servers_only is None:
-    msg = "Update abouts.json, all.txt, all_.txt [skip ci]"
-    utilrsw.git.push(cfg['repo_dir'], cfg['repo_url'], msg, logger=log)
+  msg = "Update abouts.json, all.txt, all_.txt [skip ci]"
+  utilrsw.git.push(cfg['repo_dir'], cfg['repo_url'], msg, logger=log)
 
 
 def _dict_diff(old, new, ignore=None):
