@@ -7,7 +7,7 @@ import hapimeta
 cfg = hapimeta.config('spase')
 log = hapimeta.logger('spase')
 
-"""SPASE metadata generator for HAPI servers.
+"""SPASE metadata generator for HAPI servers. See also spase.md.
 
 This module reads HAPI server metadata from catalogs-all.pkl and generates
 SPASE NumericalData XML files.
@@ -99,7 +99,7 @@ def spase(server_id, server_meta, schema, max_datasets=None, exit_on_exception=F
                              cfg['config']['formatMap'],
                              cfg['config']['AccessInformation'])
       _add_Parameter(Spase, dataset, cfg['config']['hapi2spase']['parameter'])
-      _add_x_SPASE(Spase, dataset)
+      _add_provided_SPASE(Spase, dataset)
 
       _reorder(Spase)
 
@@ -777,7 +777,10 @@ def _add_ResourceHeader(Spase, dataset, about):
 
   resource_header = Spase['NumericalData']['ResourceHeader']
   if not resource_header.get('ResourceName'):
-    resource_header['ResourceName'] = dataset['id']
+    title = dataset.get('title')
+    if title is not None and title.strip() == '':
+      title = None
+    resource_header['ResourceName'] = title or dataset['id']
 
   Spase['NumericalData']['ResourceHeader']['InformationURL'] = informationURLs(dataset)
 
@@ -854,7 +857,7 @@ def _add_ResourceHeader(Spase, dataset, about):
   }
 
 
-def _add_x_SPASE(Spase, dataset):
+def _add_provided_SPASE(Spase, dataset):
   import copy
 
   def merge(base, override):
@@ -932,7 +935,7 @@ def _add_x_SPASE(Spase, dataset):
   Spase['NumericalData'] = NumericalData
 
 
-def _add_x_SPASE_test():
+def _add_provided_SPASE_test():
   import copy
   from unittest.mock import patch
 
@@ -993,7 +996,7 @@ def _add_x_SPASE_test():
 
   original = copy.deepcopy(dataset)
   Spase = copy.deepcopy(default_spase1)
-  _add_x_SPASE(Spase, dataset)
+  _add_provided_SPASE(Spase, dataset)
   assert dataset == original
 
   data = Spase['NumericalData']
@@ -1035,7 +1038,7 @@ def _add_x_SPASE_test():
     }
   }
   Spase = copy.deepcopy(default_spase1)
-  _add_x_SPASE(Spase, dataset)
+  _add_provided_SPASE(Spase, dataset)
   assert Spase['NumericalData']['ResourceHeader']['Contact'] == contacts
   assert Spase['NumericalData']['ResourceHeader']['ResourceName'] == additionalMetadata2['content']['NumericalData']['ResourceHeader']['ResourceName']
   assert Spase['NumericalData']['InstrumentID'] == additionalMetadata1['content']['NumericalData']['InstrumentID']
@@ -1077,7 +1080,7 @@ def _add_x_SPASE_test():
   for metadata, warning_count in warning_tests:
     Spase = copy.deepcopy(default_spase1)
     with patch(__name__ + '.log') as logger:
-      _add_x_SPASE(Spase, {'id': 'test', 'info': {'additionalMetadata': metadata}})
+      _add_provided_SPASE(Spase, {'id': 'test', 'info': {'additionalMetadata': metadata}})
       assert logger.warning.call_count == warning_count
     assert Spase == default_spase1
 
@@ -1098,7 +1101,7 @@ def _add_x_SPASE_test():
     }
     Spase = copy.deepcopy(default_spase1)
     try:
-      _add_x_SPASE(Spase, dataset)
+      _add_provided_SPASE(Spase, dataset)
     except ValueError as error:
       assert 'AccessInformation' in str(error)
     else:
@@ -1106,7 +1109,7 @@ def _add_x_SPASE_test():
     assert Spase == default_spase1
 
 
-def _add_x_SPASE_Parameter_test():
+def _add_provided_SPASE_Parameter_test():
   import copy
 
   dataset = {
@@ -1147,7 +1150,7 @@ def _add_x_SPASE_Parameter_test():
   _add_Parameter(default_spase, dataset, cfg['config']['hapi2spase']['parameter'])
   original = copy.deepcopy(dataset)
   Spase = copy.deepcopy(default_spase)
-  _add_x_SPASE(Spase, dataset)
+  _add_provided_SPASE(Spase, dataset)
 
   parameters = Spase['NumericalData']['Parameter']
   assert [parameter['ParameterKey'] for parameter in parameters] == ['Time', 'parameterA']
@@ -1178,7 +1181,7 @@ def _add_x_SPASE_Parameter_test():
     additionalMetadata2
   ]
   Spase = copy.deepcopy(default_spase)
-  _add_x_SPASE(Spase, dataset)
+  _add_provided_SPASE(Spase, dataset)
   parameters = Spase['NumericalData']['Parameter']
   assert parameters[0]['Description'] == 'Updated time description'
   assert parameters[1]['ValidMin'] == -100.0
@@ -1239,7 +1242,7 @@ def _add_x_SPASE_Parameter_test():
     dataset['info']['additionalMetadata']['content']['NumericalData']['Parameter'] = parameter_additions
     Spase = copy.deepcopy(default_spase)
     try:
-      _add_x_SPASE(Spase, dataset)
+      _add_provided_SPASE(Spase, dataset)
     except ValueError as error:
       assert message in str(error)
     else:
@@ -1252,7 +1255,7 @@ def _add_x_SPASE_Parameter_test():
     'NumericalData': {}
   }
   _add_Parameter(Spase, dataset, cfg['config']['hapi2spase']['parameter'])
-  _add_x_SPASE(Spase, dataset)
+  _add_provided_SPASE(Spase, dataset)
   assert Spase['NumericalData']['Parameter'][1]['Units'] == 'nT'
 
 
@@ -1428,5 +1431,5 @@ def _spase_coordinate_systems():
 
 if __name__ == '__main__':
   _add_SpatialCoverage_test()
-  _add_x_SPASE_test()
-  _add_x_SPASE_Parameter_test()
+  _add_provided_SPASE_test()
+  _add_provided_SPASE_Parameter_test()
