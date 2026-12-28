@@ -12,6 +12,11 @@ This repository contains code that requests all metadata from all HAPI servers d
 
 # Development
 
+Run `python run.py urlwatcher` to generate URLWatcher configs and a manifest
+under `data/urlwatcher/` from the generated `abouts*.json` files in `data/`.
+Use `--servers` to select server IDs, or `--n-servers` to limit each feed.
+Existing configs and manifest entries are preserved.
+
 See `etc/crontab.py` for commands that are executed nightly.
 
 For testing changes to the table configuration using the nightly generated metadata, use

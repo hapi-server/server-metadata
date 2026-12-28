@@ -3,7 +3,6 @@ import importlib
 
 import hapimeta
 
-
 def _email(to, subject, body):
   import smtplib
   from email.mime.text import MIMEText
@@ -15,6 +14,7 @@ def _email(to, subject, body):
 
   with smtplib.SMTP('localhost') as server:
     server.send_message(msg, from_addr=to, to_addrs=[to])
+
 
 
 def main():

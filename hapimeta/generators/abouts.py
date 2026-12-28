@@ -16,7 +16,9 @@ def run():
 
 def abouts(servers_only=None):
 
-  utilrsw.git.clone_or_pull(cfg['repo_dir'], cfg['repo_url'], logger=log)
+  publish = servers_only is None
+  if publish:
+    utilrsw.git.clone_or_pull(cfg['repo_dir'], cfg['repo_url'], logger=log)
 
   for file in cfg['files']:
     last = f'{cfg["repo_dir"]}/{file}'
@@ -28,11 +30,11 @@ def abouts(servers_only=None):
       "simulate": cfg['simulate'],
     }
     updated = _update(servers_only, last, default, **kwargs)
-    _write(updated, last)
+    if publish:
+      _write(updated, last)
 
-  _write_legacy()
-
-  if servers_only is None:
+  if publish:
+    _write_legacy()
     msg = "Update abouts.json, all.txt, all_.txt [skip ci]"
     utilrsw.git.push(cfg['repo_dir'], cfg['repo_url'], msg, logger=log)
 
@@ -138,6 +140,10 @@ def _update(servers, lasts_fname, defaults_fname,
     log.info("  Merging result of last merge with new about to create updated about")
     names = ['updated about', 'new about']
     about_updated, _ = utilrsw.merge_dicts(about_updated, new, *names, **kwargs)
+
+    # An explicit live value, including null, takes precedence over defaults.
+    if 'x_URLWatcher' not in new and default.get('x_URLWatcher') is not None:
+      about_updated['x_URLWatcher'] = default['x_URLWatcher']
 
     about_updated['x_LastUpdateAttempt'] = utilrsw.time.utc_now()
 

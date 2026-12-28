@@ -48,6 +48,15 @@ def cli():
   ALL_FILE_REMOTE = hapimeta.config('common')['ALL_FILE_REMOTE']
 
   epilog = [
+    'Publishing to the servers repository:',
+    '  An unfiltered abouts run (including the default pipeline) writes output,',
+    '  then runs git commit -a in servers/. This can include unrelated changes',
+    '  to tracked files there. If there is nothing to commit, no push is attempted.',
+    '  If the commit succeeds, the run pushes to the configured remote. A refreshed',
+    '  update-attempt timestamp alone can cause a commit.',
+    '  With --servers or --n-servers, abouts uses the existing checkout and',
+    '  does not write generated files, commit, or push.',
+    '',
     'Examples:',
     '  python run.py',
     '',
