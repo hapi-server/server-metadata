@@ -34,14 +34,25 @@ def main():
       sys.argv.extend(['--n-datasets', str(args.n_datasets)])
     if args.use_remote_catalog:
       sys.argv.append('--use-remote-catalog')
+    if command_name == 'spase' and args.use_info_files:
+      sys.argv.extend(['spase', '--use-info-files'])
+    if args.exit_on_exception:
+      sys.argv.append('--exit-on-exception')
     try:
       module_name = f'hapimeta.generators.{command_name}'
       module = importlib.import_module(module_name)
       module.run()
+    except SystemExit as e:
+      if args.exit_on_exception:
+        raise
+      print(f"Generator '{command_name}' exited with code {e.code}; continuing.", file=sys.stderr)
+      continue
     except Exception as e:
       # Trigger the global exception handler, which the logger is configured to
       # handle by writing the exception to the console and to the log file.
       sys.excepthook(type(e), e, e.__traceback__)
+      if args.exit_on_exception:
+        raise
       continue
 
     hapimeta.error.combine()

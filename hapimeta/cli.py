@@ -34,7 +34,7 @@ def cli():
   import utilrsw
 
   available_commands = tuple(commands())
-  remote_catalog_commands = {'availabilities', 'relations', 'spase', 'table'}
+  remote_catalog_commands = {'availabilities', 'relations', 'spase', 'summary', 'table'}
 
   servers_help = 'Comma-separated list of server IDs'
   catalogs_file = os.path.join(hapimeta.DATA_DIR, 'catalogs.pkl')
@@ -45,7 +45,7 @@ def cli():
   except Exception:
     pass
 
-  ALL_FILE_REMOTE = hapimeta.config('common')['ALL_FILE_REMOTE']
+  DATA_DIR_REMOTE = hapimeta.config('common')['DATA_DIR_REMOTE']
 
   epilog = [
     'Publishing to the servers repository:',
@@ -108,16 +108,28 @@ def cli():
     '--use-remote-catalog',
     action='store_true',
     help=(
-      f'Use {ALL_FILE_REMOTE} instead of {hapimeta.DATA_DIR}/catalogs-all.pkl '
+      f'Use catalogs from {DATA_DIR_REMOTE} instead of {hapimeta.DATA_DIR} '
+      f'(per-server catalog/{{server_id}}-all.json with --servers, combined catalog otherwise) '
       f'for commands that read prebuilt catalog data ('
       f"{', '.join(sorted(remote_catalog_commands))})"
     ),
+  )
+  parser.add_argument(
+    '--use-info-files',
+    action='store_true',
+    help=('Read info from local info files instead of *-all.pkl. '
+          'Use this for testing conversion of individual files. Only valid for spase conversion.'),
   )
   parser.add_argument(
     '--email-on-exception',
     dest='email_on_exception',
     action='store_true',
     help='Send an email when run.py catches an uncaught generator exception.',
+  )
+  parser.add_argument(
+    '--exit-on-exception',
+    action='store_true',
+    help='Exit after run.py catches an uncaught generator exception.',
   )
 
   args, _ = parser.parse_known_args()
@@ -134,6 +146,8 @@ def cli():
       f"--use-remote-catalog is not used by '{args.command}'. "
       f"Supported commands: {', '.join(sorted(remote_catalog_commands))}"
     )
+  if args.use_info_files and args.command != 'spase':
+    parser.error('--use-info-files can only be used with the spase command')
 
   if args.servers is None:
     args.servers = None

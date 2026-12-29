@@ -2,7 +2,7 @@
   "common": {
     "DATA_DIR": "data",
     "ALL_FILE": "catalogs-all.pkl",
-    "ALL_FILE_REMOTE": "https://hapi-server.org/meta/catalogs-all.pkl"
+    "DATA_DIR_REMOTE": "https://hapi-server.org/meta"
   },
   "abouts": {
     "repo_url": "https://github.com/hapi-server/servers",
@@ -103,16 +103,14 @@
   },
   "spase": {
     "info_path": "infos",
-    "reread_info_comment": "Set to true to read info from data/info directory instead of from the catalog. Use this for testing to avoid having to re-run the catalog step after making changes to the info files.",
-    "reread_info": false,
     "config": {
       "Spase": {
         "SchemaURL": "http://www.spase-group.org/data/schema",
-        "Version": "2.7.0"
+        "Version": "2.8.0"
       },
       "AccessInformation": [
         {
-          "RepositoryID": "spase://SMWG/Repository/?",
+          "RepositoryID": "spase://SMWG/Repository/UNKNOWN",
           "Availability": "Online",
           "AccessRights": "Open",
           "Format": ["CSV", "Binary", "JSON"],
@@ -125,10 +123,10 @@
           }
         },
         {
-          "RepositoryID": "spase://SMWG/Repository/?",
+          "RepositoryID": "spase://SMWG/Repository/UNKNOWN",
           "Availability": "Online",
           "AccessRights": "Open",
-          "Format": ["PNG", "SVG", "PDF"],
+          "Format": ["PNG", "PDF"],
           "Acknowledgement": "",
           "AccessURL": {
             "URL": "https://hapi-server.org/servers/#server={server}&dataset={dataset}",
@@ -159,7 +157,6 @@
       },
       "hapi2spase": {
         "dataset": {
-          "id": "ProviderResourceName",
           "title": "ResourceHeader/ResourceName",
           "info/description": "ResourceHeader/Description",
           "info/startDate": "TemporalDescription/TimeSpan/StartDate",
@@ -169,8 +166,7 @@
         },
         "parameter": {
           "name": ["Name", "ParameterKey"],
-          "description": "Description",
-          "units": "Units"
+          "description": "Description"
         }
       }
     }
