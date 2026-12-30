@@ -1,9 +1,18 @@
+import re
+from pathlib import Path
+
+from requests import RequestException
 import utilrsw
 
 import hapimeta
 
 log = hapimeta.logger('abouts')
 cfg = hapimeta.config('abouts')
+
+SPASE_DEFAULTS = {
+  'PersonID': 'spase://SMWG/Person/UNKNOWN',
+  'RepositoryID': 'spase://SMWG/Repository/UNKNOWN',
+}
 
 def run():
   args = hapimeta.cli()
@@ -30,7 +39,7 @@ def abouts(servers_only=None):
       "simulate": cfg['simulate'],
     }
     updated = _update(servers_only, last, default, **kwargs)
-    if publish:
+    if updated is not None:
       _write(updated, last)
 
   if publish:
@@ -55,6 +64,28 @@ def _dict_diff(old, new, ignore=None):
   return diff
 
 
+def _read_optional_records(filename):
+  try:
+    records = utilrsw.read(str(filename))
+  except FileNotFoundError:
+    return {}
+  if not isinstance(records, dict) or not all(isinstance(record, dict) for record in records.values()):
+    raise ValueError(f"{filename}: expected an object of records keyed by x_url")
+  return records
+
+
+def _valid_url(url):
+  return isinstance(url, str) and re.match(r'https?://[^/\s]+', url, re.I) is not None
+
+
+def _default_urlwatcher_tests(base, templates):
+  return [
+    {**test, 'url': base if test['testName'] == 'landing'
+     else f"{base.rstrip('/')}/{test['testName']}"}
+    for test in templates
+  ]
+
+
 def _update(servers, lasts_fname, defaults_fname,
             timeout=20, retries=3, simulate=False):
   import copy
@@ -72,83 +103,76 @@ def _update(servers, lasts_fname, defaults_fname,
     log.error(f"Cannot continue. Error reading {defaults_fname}: {exc}")
     exit(1)
 
+  if servers is not None:
+    defaults = [about for about in defaults if about['id'] in servers]
+    if not defaults:
+      log.info(f"No selected servers in {defaults_fname}; leaving {lasts_fname} unchanged")
+      return None
+
   log.info(f"Reading last abouts.json from {lasts_fname}")
   try:
     lasts = utilrsw.read(lasts_fname)
-    lasts_dict = utilrsw.array_to_dict(lasts, key='x_url')
-  except Exception as exc:
-    emsg = f"Error reading {lasts_fname} {exc}. "
-    emsg += f"Will use contents of {defaults_fname}"
-    log.error(emsg)
-    return defaults
+  except FileNotFoundError as exc:
+    if servers is not None:
+      raise RuntimeError(f"Cannot preserve unselected entries in {lasts_fname}: {exc}") from exc
+    log.info(f"No previous records in {lasts_fname}")
+    lasts = []
+  last_indices = {about['id']: idx for idx, about in enumerate(lasts)}
+
+  cache_file = Path(hapimeta.DATA_DIR) / 'tmp' / 'abouts-cache.json'
+  cache = _read_optional_records(cache_file)
+  cache_changed = False
+  urlwatcher_templates = None
 
   abouts_updated = []
-  last_indices = {}
   if servers is not None:
     abouts_updated = copy.deepcopy(lasts)
-    last_indices = {about['x_url']: idx for idx, about in enumerate(lasts)}
   for default in defaults:
-
-    if servers is not None and default['id'] not in servers:
-      continue
-
     log.info("")
-
-    x_LastUpdateError = None
-
-    new = {}
-    try:
-      kwargs = {
-        "timeout": timeout,
-        "retries": retries,
-        "log": log
-      }
-      new = hapimeta.get(default['x_url'] + '/about', **kwargs)
-    except Exception as exc:
-      x_LastUpdateError = str(exc)
-
-    code = utilrsw.get_path(new, ["status", "code"])
-    if code is not None and int(code) != 1200:
-      status = new.get('status')
-      new = {}
-      msg = f"{default['x_url']}/about returned status {status}."
-      log.info(msg)
-      x_LastUpdateError = msg
 
     if 'x_url' not in default:
       log.error(f"Cannot continue. default about missing x_url: {default}")
       continue
 
-    if default['x_url'] not in lasts_dict:
-      log.info(f"New server found in {lasts_fname}: {default['x_url']}")
-    last = lasts_dict.get(default['x_url'], {})
+    url = default['x_url']
+    server_id = default['id']
+    if not _valid_url(url):
+      raise ValueError(f"{defaults_fname}: {server_id}: invalid x_url {url!r}")
+    index = last_indices.get(server_id)
+    last = lasts[index] if index is not None else {}
+    x_LastUpdateError = None
+    try:
+      new = hapimeta.get(url + '/about', timeout=timeout, retries=retries, log=log)
+      if not isinstance(new, dict):
+        raise ValueError('expected a JSON object')
+      code = utilrsw.get_path(new, ['status', 'code'])
+      if code is not None and int(code) != 1200:
+        raise ValueError(f"returned status {new['status']}")
+      if 'x_url' in new and not _valid_url(new['x_url']):
+        raise ValueError(f"returned invalid x_url {new['x_url']!r}")
+    except (RequestException, ValueError, TypeError) as exc:
+      x_LastUpdateError = str(exc)
+      log.warning(f"{url}/about: {exc}")
+    else:
+      if new != cache.get(url):
+        cache[url] = new
+        cache_changed = True
 
-    if simulate and 'contact' in last:
-      new['contact'] = last['contact'] + "x"
+    about_updated = {**default, **cache.get(url, {}), 'id': server_id, 'x_url': url}
+    for key in keys_added:
+      about_updated.pop(key, None)
+    about_updated.setdefault('x_SPASE', SPASE_DEFAULTS.copy())
+    if 'x_URLWatcher' not in about_updated:
+      if urlwatcher_templates is None:
+        template_path = Path(__file__).with_name('urlwatcher.json')
+        urlwatcher_templates = utilrsw.read(str(template_path))
+      about_updated['x_URLWatcher'] = _default_urlwatcher_tests(url, urlwatcher_templates)
 
     if simulate:
       import random
-      default['title'] = f"{last.get('title', '')}{random.random()}"
-
-    for key in keys_added:
-      if key in last:
-        del last[key]
-
-    kwargs = {
-      'logger': log,
-      'logger_indent': '    '
-    }
-    log.info("  Merging default about with last about")
-    names = ['default about', 'last about']
-    about_updated, _ = utilrsw.merge_dicts(default, last, *names, **kwargs)
-
-    log.info("  Merging result of last merge with new about to create updated about")
-    names = ['updated about', 'new about']
-    about_updated, _ = utilrsw.merge_dicts(about_updated, new, *names, **kwargs)
-
-    # An explicit live value, including null, takes precedence over defaults.
-    if 'x_URLWatcher' not in new and default.get('x_URLWatcher') is not None:
-      about_updated['x_URLWatcher'] = default['x_URLWatcher']
+      about_updated['title'] = f"{last.get('title', '')}{random.random()}"
+      if 'contact' in last:
+        about_updated['contact'] = last['contact'] + 'x'
 
     about_updated['x_LastUpdateAttempt'] = utilrsw.time.utc_now()
 
@@ -163,11 +187,13 @@ def _update(servers, lasts_fname, defaults_fname,
       about_updated['x_LastChange'] = utilrsw.time.utc_now()
       about_updated['x_LastChangeDiff'] = diff
 
-    if default['x_url'] in last_indices:
-      abouts_updated[last_indices[default['x_url']]] = about_updated
+    if servers is not None and index is not None:
+      abouts_updated[index] = about_updated
     else:
       abouts_updated.append(about_updated)
 
+  if cache_changed:
+    utilrsw.write(str(cache_file), cache, atomic=True)
   return abouts_updated
 
 

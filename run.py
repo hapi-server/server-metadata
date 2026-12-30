@@ -43,7 +43,7 @@ def main():
       module = importlib.import_module(module_name)
       module.run()
     except SystemExit as e:
-      if args.exit_on_exception:
+      if args.command is not None or args.exit_on_exception:
         raise
       print(f"Generator '{command_name}' exited with code {e.code}; continuing.", file=sys.stderr)
       continue
@@ -53,6 +53,8 @@ def main():
       sys.excepthook(type(e), e, e.__traceback__)
       if args.exit_on_exception:
         raise
+      if args.command is not None:
+        raise SystemExit(1) from e
       continue
 
     hapimeta.error.combine()

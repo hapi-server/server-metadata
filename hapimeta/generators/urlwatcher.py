@@ -1,12 +1,11 @@
 """Run with python run.py urlwatcher.
 
-Read generated abouts metadata and write missing test configs under
-data/urlwatcher/. Use x_URLWatcher as the complete test array when present,
-skip explicit nulls, and otherwise generate tests from urlwatcher.json and x_url.
+Read generated abouts metadata and write x_URLWatcher test arrays to configs
+under data/urlwatcher/. Remove configs for explicit nulls.
 
 Replace '/' with '-' in filenames and reject conflicting filename mappings.
-Register original IDs in hapi.json without replacing existing entries or
-test configs. For new IDs, production takes precedence over dev, then test.
+Register original IDs in hapi.json without replacing existing entries.
+For new IDs, production takes precedence over dev, then test.
 """
 
 import json
@@ -46,60 +45,32 @@ def config_names(abouts, source):
   return configs
 
 
-def test_definitions(about, templates):
-  if "x_URLWatcher" in about:
-    tests = about["x_URLWatcher"]
-    if not isinstance(tests, list):
-      raise ValueError("x_URLWatcher must be an array of test definitions")
-    return tests
-
-  base = about.get("x_url")
-  if not isinstance(base, str) or not re.match(r"https?://[^/]+", base, re.I):
-    raise ValueError("has no valid HTTP(S) x_url")
-  return [
-    {**test, "url": base if test["testName"] == "landing"
-     else f"{base.rstrip('/')}/{test['testName']}"}
-    for test in templates
-  ]
-
-
-def generate_tests(root, source, directory, abouts, templates, entries):
-  try:
-    configs = config_names(abouts, source)
-    (root / directory).mkdir(parents=True, exist_ok=True)
-  except (OSError, ValueError) as error:
-    print(f"{source}: {error}", file=sys.stderr)
-    return False
-
-  success = True
-  for about, server_id, name in configs:
-    config = root / directory / name
+def plan_configs(source, directory, abouts):
+  writes = []
+  removals = set()
+  for about, server_id, name in config_names(abouts, source):
     config_path = f"{directory}/{name}"
-    if "x_URLWatcher" in about and about["x_URLWatcher"] is None:
-      print(f"Skipping {server_id}: x_URLWatcher is null in {source}")
+    if "x_URLWatcher" not in about:
+      raise ValueError(f"{source}: {server_id}: missing x_URLWatcher; refresh abouts metadata first")
+    tests = about["x_URLWatcher"]
+    if tests is None:
+      removals.add(config_path)
       continue
-    if config.exists():
-      print(f"Keeping existing test config {config_path}")
-    else:
-      try:
-        tests = test_definitions(about, templates)
-        with config.open("x", encoding="utf-8") as output:
-          output.write(json.dumps(tests, ensure_ascii=False, indent="\t") + "\n")
-        print(f"Created {config}")
-      except FileExistsError:
-        print(f"Keeping existing test config {config_path}")
-      except (OSError, ValueError) as error:
-        print(f"{source}: {server_id}: {error}", file=sys.stderr)
-        success = False
-        continue
+    if not isinstance(tests, list):
+      raise ValueError(f"{source}: {server_id}: x_URLWatcher must be an array of test definitions")
+    content = json.dumps(tests, ensure_ascii=False, indent="\t") + "\n"
+    writes.append((server_id, config_path, content))
+  return writes, removals
 
-    if server_id not in entries:
-      entries[server_id] = config_path
-      print(f"Adding {json.dumps(server_id, ensure_ascii=False)} to hapi.json: {config_path}")
-    elif entries[server_id] != config_path:
-      print(f"Keeping hapi.json mapping for {json.dumps(server_id, ensure_ascii=False)}: "
-            f"{entries[server_id]} (not {config_path})")
-  return success
+
+def write_config(config, content):
+  exists = config.exists()
+  if exists and config.read_text(encoding="utf-8") == content:
+    print(f"Unchanged {config}")
+  else:
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(content, encoding="utf-8")
+    print(f"{'Updated' if exists else 'Created'} {config}")
 
 
 def run():
@@ -111,9 +82,9 @@ def run():
   entries = json.loads(manifest.read_text(encoding="utf-8")) if exists else {}
   if not isinstance(entries, dict):
     raise ValueError(f"{manifest}: expected a JSON object")
-  size = len(entries)
-  templates = json.loads(Path(__file__).with_suffix(".json").read_text(encoding="utf-8"))
-  feeds = []
+  previous = entries.copy()
+  removals = set()
+  writes = []
   for suffix in ("", "-dev", "-test"):
     source = data_dir / f"abouts{suffix}.json"
     abouts = read_feed(source)
@@ -122,20 +93,40 @@ def run():
                 if isinstance(about, dict) and about.get("id") in args.servers]
     elif args.n_servers is not None:
       abouts = abouts[:args.n_servers]
-    feeds.append((source, f"servers{suffix}", abouts))
-  results = [
-    generate_tests(root, source, directory, abouts, templates, entries)
-    for source, directory, abouts in feeds
-  ]
-  if not all(results):
-    raise RuntimeError(f"Did not write {manifest} because test generation reported errors")
-  added = len(entries) - size
-  if not exists or added:
+    feed_writes, feed_removals = plan_configs(source, f"servers{suffix}", abouts)
+    writes.extend(feed_writes)
+    removals.update(feed_removals)
+
+  entries = {key: value for key, value in entries.items()
+             if not isinstance(value, str) or value not in removals}
+  for server_id, config_path, content in writes:
+    if config_path in removals:
+      continue
+    write_config(root / config_path, content)
+    if server_id not in entries:
+      entries[server_id] = config_path
+      print(f"Registering {json.dumps(server_id, ensure_ascii=False)} in hapi.json: {config_path}")
+    elif entries[server_id] != config_path:
+      print(f"Keeping hapi.json mapping for {json.dumps(server_id, ensure_ascii=False)}: "
+            f"{entries[server_id]} (not {config_path})")
+  added = len(entries.keys() - previous.keys())
+  removed = len(previous.keys() - entries.keys())
+  kept = len(entries.keys() & previous.keys())
+  if not exists or entries != previous:
+    root.mkdir(parents=True, exist_ok=True)
     manifest.write_text(json.dumps(entries, ensure_ascii=False, indent=4) + "\n",
                         encoding="utf-8")
-    print(f"Wrote {manifest}: {added} added, {size} kept, {len(entries)} total")
+    print(f"Wrote {manifest}: {added} added, {removed} removed, {kept} kept, {len(entries)} total")
   else:
-    print(f"Unchanged {manifest}: {size} entries, none added")
+    print(f"Unchanged {manifest}: {len(entries)} entries")
+
+  for config_path in sorted(removals):
+    config = root / config_path
+    try:
+      config.unlink()
+    except FileNotFoundError:
+      continue
+    print(f"Removed {config}")
 
 
 if __name__ == "__main__":
